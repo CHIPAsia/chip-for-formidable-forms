@@ -4,14 +4,14 @@ Accept FPX, cards, e-wallets and DuitNow QR payments in Formidable Forms with
 [CHIP](https://www.chip-in.asia).
 
 This add-on registers CHIP as a payment gateway inside Formidable Forms. It works
-with Formidable Forms 6.35 and newer, including the free version: CHIP appears
-alongside Stripe, Square and PayPal as a gateway on the **Collect a Payment**
-action.
+with Formidable Forms 6.35 and newer (tested to 7.0), including the free version:
+CHIP appears alongside Stripe, Square and PayPal as a gateway on the **Collect a
+Payment** action.
 
 ## Requirements
 
 - WordPress 6.3 or newer (tested to 7.1)
-- Formidable Forms 6.35 or newer (free or Pro)
+- Formidable Forms 6.35 or newer, tested to 7.0 (free or Pro)
 - PHP 7.4 or newer, the minimum WordPress itself requires (PHP 8.3+ recommended)
 - MySQL 5.5.5 or newer, the minimum WordPress itself requires (MariaDB 10.11+ or MySQL 8.0+ recommended)
 

@@ -17,7 +17,7 @@ CHIP - Digital Finance Platform. Securely accept one-time and subscription payme
 = Why Choose CHIP for Formidable Forms? =
 
 * **Native Formidable Forms integration** - Add CHIP as a payment gateway on the Collect a Payment action; no custom code required
-* **Works with free and Pro** - Formidable Forms 6.35 and newer includes the payments layer this plugin builds on
+* **Works with free and Pro** - Formidable Forms 6.35 and newer (tested up to 7.0) includes the payments layer this plugin builds on
 * **Global and form-specific settings** - Set your Brand ID, Secret Key and payment methods globally, or override the methods per form
 * **Multiple payment methods** - Accept FPX, FPX B2B1, Credit/Debit Cards, DuitNow QR, e-wallets, ShopeePay, and more via CHIP's hosted checkout
 * **One-time and recurring payments** - Charge a saved card on a schedule, with cancellation that stops future charges
@@ -57,7 +57,7 @@ Integrate your Formidable Forms with CHIP as documented in our [API Documentatio
 = Minimum Requirements =
 
 * WordPress 6.3 or greater (tested up to 7.1)
-* Formidable Forms plugin 6.35 or greater (free or Pro)
+* Formidable Forms plugin 6.35 or greater (tested up to 7.0), free or Pro
 * PHP 7.4 or greater, the minimum WordPress itself requires (PHP 8.3 or greater recommended)
 * MySQL 5.5.5 or greater, the minimum WordPress itself requires (MariaDB 10.11 or greater, or MySQL 8.0 or greater, recommended)
 * A CHIP account with a Brand ID and Secret Key
@@ -96,7 +96,7 @@ Log in to your CHIP dashboard, open your account settings, and create a Secret K
 
 = Does this work with the free version of Formidable Forms? =
 
-Yes. Formidable Forms 6.35 and newer includes the payments layer this plugin builds on, in both the free and Pro versions.
+Yes. Formidable Forms 6.35 and newer (tested up to 7.0) includes the payments layer this plugin builds on, in both the free and Pro versions.
 
 = Do I need a CHIP account? =
 
