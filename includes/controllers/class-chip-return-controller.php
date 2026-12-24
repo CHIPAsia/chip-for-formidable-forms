@@ -80,8 +80,9 @@ class FrmChipReturnController {
 			return $html;
 		}
 
-		$token   = (string) FrmAppHelper::simple_get( self::RETURN_TOKEN_ARG, 'sanitize_text_field' );
-		$payment = self::find_return_payment( $entry_id, $token );
+		$token        = (string) FrmAppHelper::simple_get( self::RETURN_TOKEN_ARG, 'sanitize_text_field' );
+		$display_only = false;
+		$payment      = self::find_return_payment( $entry_id, $token, $display_only );
 
 		if ( ! $payment ) {
 			// The entry id alone is not authority for another payer's outcome.
@@ -91,7 +92,7 @@ class FrmChipReturnController {
 		$status = (string) $payment->status;
 
 		if ( in_array( $status, array( 'complete', 'failed', 'canceled', 'refunded' ), true ) ) {
-			return self::maybe_show_final_result( $html, $payment, $form, $entry );
+			return self::maybe_show_final_result( $html, $payment, $form, $entry, $display_only );
 		}
 
 		// The return URL is public; bound how often one client or entry can make
@@ -123,16 +124,33 @@ class FrmChipReturnController {
 		$status   = isset( $purchase['status'] ) ? (string) $purchase['status'] : '';
 		$settled  = ! empty( $result['payment'] ) ? $result['payment'] : $payment;
 
-		if ( FrmChipSettlement::is_paid( $status ) ) {
-			return self::render_success( $html, $form, $entry, $settled );
+		// The purchase status can be paid while the payment row is held pending
+		// for an amount mismatch. Decide the message from the settled row.
+		if ( ! empty( $settled->id ) ) {
+			$payments = new FrmTransLitePayment();
+			$fresh    = $payments->get_one( (int) $settled->id );
+
+			if ( $fresh ) {
+				$settled = $fresh;
+			}
 		}
 
-		if ( FrmChipSettlement::is_failed( $status ) ) {
+		$payment_status = isset( $settled->status ) ? (string) $settled->status : '';
+
+		if ( 'complete' === $payment_status ) {
+			return self::render_success( $html, $form, $entry, $settled, ! $display_only );
+		}
+
+		if (
+			in_array( $payment_status, array( 'failed', 'canceled', 'refunded' ), true ) ||
+			FrmChipSettlement::is_failed( $status )
+		) {
 			return self::insert_message( $html, self::get_failure_message() );
 		}
 
 		// Anything still in flight: tell the payer to wait for confirmation
-		// rather than implying the payment succeeded or failed.
+		// rather than implying the payment succeeded or failed. This includes a
+		// paid purchase held pending because the amount did not match.
 		return self::insert_message( $html, self::get_pending_message() );
 	}
 
@@ -140,18 +158,22 @@ class FrmChipReturnController {
 	 * Find the payment row a return URL is allowed to act on.
 	 *
 	 * New purchases carry a random per-payment token in the return URL and the
-	 * token is stored on the payment row. Requests without one are accepted only
-	 * for an unsettled payment created before that token existed, so a payer
-	 * already mid-checkout when the plugin updates is not stranded.
+	 * token is stored on the payment row. Requests without one are accepted for
+	 * a legacy payment (created before the token existed) for display only, so a
+	 * payer already mid-checkout when the plugin updates is not stranded and the
+	 * confirmation actions are never replayed without a token.
 	 *
-	 * @param int    $entry_id Entry ID.
-	 * @param string $token    Supplied return token.
+	 * @param int    $entry_id     Entry ID.
+	 * @param string $token        Supplied return token.
+	 * @param bool   $display_only Set true when the match is a tokenless legacy payment.
 	 * @return stdClass|null
 	 */
-	private static function find_return_payment( $entry_id, $token ) {
-		$payments = new FrmTransLitePayment();
-		$rows     = $payments->get_all_for_entry( $entry_id );
-		$legacy   = null;
+	private static function find_return_payment( $entry_id, $token, &$display_only = false ) {
+		$display_only    = false;
+		$payments        = new FrmTransLitePayment();
+		$rows            = $payments->get_all_for_entry( $entry_id );
+		$legacy_pending  = null;
+		$legacy_complete = null;
 
 		foreach ( (array) $rows as $row ) {
 			if ( FrmChipHooksController::GATEWAY !== (string) $row->paysys || empty( $row->receipt_id ) ) {
@@ -169,16 +191,30 @@ class FrmChipReturnController {
 				continue;
 			}
 
-			if (
-				'' === $stored &&
-				in_array( (string) $row->status, array( 'pending', 'processing' ), true ) &&
-				null === $legacy
-			) {
-				$legacy = $row;
+			if ( '' !== $stored ) {
+				continue;
+			}
+
+			$status = (string) $row->status;
+
+			if ( in_array( $status, array( 'pending', 'processing' ), true ) && null === $legacy_pending ) {
+				$legacy_pending = $row;
+			} elseif ( 'complete' === $status && null === $legacy_complete ) {
+				$legacy_complete = $row;
 			}
 		}
 
-		return $legacy;
+		if ( $legacy_pending ) {
+			$display_only = true;
+			return $legacy_pending;
+		}
+
+		if ( $legacy_complete ) {
+			$display_only = true;
+			return $legacy_complete;
+		}
+
+		return null;
 	}
 
 	/**
@@ -379,17 +415,18 @@ class FrmChipReturnController {
 	 * The form is replaced rather than shown again so they are not invited to
 	 * pay a second time.
 	 *
-	 * @param string   $html    Form HTML.
-	 * @param stdClass $payment Payment row.
-	 * @param stdClass $form    Form.
-	 * @param stdClass $entry   Entry.
+	 * @param string   $html         Form HTML.
+	 * @param stdClass $payment      Payment row.
+	 * @param stdClass $form         Form.
+	 * @param stdClass $entry        Entry.
+	 * @param bool     $display_only True for a tokenless legacy payment.
 	 * @return string
 	 */
-	private static function maybe_show_final_result( $html, $payment, $form, $entry ) {
+	private static function maybe_show_final_result( $html, $payment, $form, $entry, $display_only = false ) {
 		$status = (string) $payment->status;
 
 		if ( 'complete' === $status ) {
-			return self::render_success( $html, $form, $entry, $payment );
+			return self::render_success( $html, $form, $entry, $payment, ! $display_only );
 		}
 
 		if ( in_array( $status, array( 'failed', 'canceled', 'refunded' ), true ) ) {
@@ -403,40 +440,71 @@ class FrmChipReturnController {
 	 * Run the form's own confirmation for a verified payment.
 	 *
 	 * The confirmation/email actions run once per payment; a reload of the return
-	 * URL shows the generic acknowledgement instead of firing them again.
+	 * URL shows the generic acknowledgement instead of firing them again. The
+	 * per-payment lock makes the check and the flag write atomic, and the flag is
+	 * written only after the actions completed.
 	 *
-	 * @param string   $html    Original form HTML.
-	 * @param stdClass $form    Form.
-	 * @param stdClass $entry   Entry.
-	 * @param stdClass $payment Payment row.
+	 * @param string   $html       Original form HTML.
+	 * @param stdClass $form       Form.
+	 * @param stdClass $entry      Entry.
+	 * @param stdClass $payment    Payment row.
+	 * @param bool     $run_actions False for display-only legacy returns.
 	 * @return string
 	 */
-	private static function render_success( $html, $form, $entry, $payment ) {
-		$meta = FrmChipSettlement::get_payment_meta( $payment );
-
-		if ( ! empty( $meta['chip_return_actions_ran'] ) ) {
+	private static function render_success( $html, $form, $entry, $payment, $run_actions = true ) {
+		if ( ! $run_actions ) {
 			return self::insert_message( $html, self::get_success_message() );
 		}
 
-		FrmChipSettlement::update_payment_meta( $payment, array( 'chip_return_actions_ran' => 1 ) );
+		$lock = FrmChipSettlement::acquire_payment_lock( (string) $payment->receipt_id );
 
-		$atts = array(
-			'form'     => $form,
-			'entry_id' => $entry->id,
-			'fields'   => FrmFieldsHelper::get_form_fields( $form->id ),
-			'entry'    => $entry,
-		);
-
-		ob_start();
-		FrmFormsController::run_on_submit_actions( $atts );
-		$output = ob_get_clean();
-
-		if ( '' !== trim( (string) $output ) ) {
-			return $output;
+		if ( '' === $lock ) {
+			// Another request is running the actions, or settling, right now.
+			return self::insert_message( $html, self::get_success_message() );
 		}
 
-		// No configured confirmation to run, so acknowledge the payment.
-		return self::insert_message( $html, self::get_success_message() );
+		try {
+			$payments = new FrmTransLitePayment();
+			$fresh    = $payments->get_one( (int) $payment->id );
+
+			if ( $fresh ) {
+				$payment = $fresh;
+			}
+
+			$meta = FrmChipSettlement::get_payment_meta( $payment );
+
+			if ( ! empty( $meta['chip_return_actions_ran'] ) ) {
+				return self::insert_message( $html, self::get_success_message() );
+			}
+
+			$atts = array(
+				'form'     => $form,
+				'entry_id' => $entry->id,
+				'fields'   => FrmFieldsHelper::get_form_fields( $form->id ),
+				'entry'    => $entry,
+			);
+
+			FrmChipActionsController::set_return_replay( true );
+			ob_start();
+
+			try {
+				FrmFormsController::run_on_submit_actions( $atts );
+			} finally {
+				$output = ob_get_clean();
+				FrmChipActionsController::set_return_replay( false );
+			}
+
+			FrmChipSettlement::update_payment_meta( $payment, array( 'chip_return_actions_ran' => 1 ) );
+
+			if ( '' !== trim( (string) $output ) ) {
+				return $output;
+			}
+
+			// No configured confirmation to run, so acknowledge the payment.
+			return self::insert_message( $html, self::get_success_message() );
+		} finally {
+			FrmChipSettlement::release_payment_lock( $lock, true );
+		}
 	}
 
 	/**
