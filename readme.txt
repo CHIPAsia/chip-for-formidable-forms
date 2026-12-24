@@ -3,7 +3,7 @@ Contributors: chipasia, wanzulnet
 Tags: chip, formidable forms, payment, fpx, payment gateway
 Requires at least: 6.3
 Tested up to: 7.2
-Stable tag: 1.0.9
+Stable tag: 1.0.10
 Requires PHP: 7.4
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
@@ -161,19 +161,15 @@ This plugin communicates with the following CHIP API endpoints:
 
 == Changelog ==
 
-= 1.0.9 2026-12-24 =
-* Fixed - A renewal charge left pending by CHIP could be charged again on the next cron run. The pending charge is now recorded before the request and reconciled with CHIP before another charge is started, so a saved card is not billed twice for one period.
-* Fixed - A paid renewal moved the next billing date forward twice, and repeating a callback moved it again. The schedule now advances exactly once when the paid payment is settled.
-* Fixed - A payment that settled after a subscription was cancelled could put the subscription back to active. A cancelled or future-cancel subscription is no longer revived by a late settlement.
-* Fixed - The first payment of a recurring subscription advanced the next billing date by an extra period. Activation and renewal advancement are now separate, so only an existing active subscription moves forward.
-* Fixed - A renewal charge that timed out was treated as if it had not been sent and retried, which could charge the saved card twice. The purchase is now checked with CHIP before another attempt.
-* Fixed - The return URL accepted any entry id and re-ran the form's confirmation and email actions on every visit, and showed payment outcomes to anyone enumerating entry ids. Returns now require the per-payment token and confirmation actions run once per payment.
-* Fixed - Return and callback endpoints had no rate limit and could be used to force repeated CHIP API requests. Public verification requests are now rate limited.
-* Fixed - A replayed return could create a second CHIP purchase for an entry that was already paid. The payment action now refuses to create a new purchase for a completed payment.
-* Fixed - A card update completing at the same time as a cancellation could revive the subscription. The status is checked and updated conditionally, so a cancellation cannot be overwritten.
-* Fixed - Refund, retry and cancel AJAX handlers checked whether a payment or subscription existed before checking the nonce and capability, which let a lower-privileged user learn which records existed. Permissions are now checked first.
-* Fixed - A payment-method whitelist that named only a method group could be dropped when no member of that group was available for the amount, offering every method on the brand instead. The configured restriction is now kept.
-* Changed - Tested up to WordPress 7.2.
+= 1.0.10 2026-12-24 =
+* Fixed - A non-CHIP subscription (for example Stripe, Square or PayPal) could be blocked from customer cancellation by the CHIP capability check. Non-CHIP cancellations now fall through to Formidable's own handler.
+* Fixed - A legacy return URL without a token no longer shows the form again after the payment completed; it shows the success message without replaying confirmation or email actions.
+* Fixed - A card update could overwrite renewal state saved during the CHIP lookups; it now builds the update from the fresh subscription row.
+* Fixed - A paid purchase held pending for an amount mismatch could still show success and run confirmation actions. The return now follows the settled payment status and shows the pending message.
+* Fixed - A repeated card update is no longer reported as failed when the database finds no changed values.
+* Changed - Renewal pending-charge logs now distinguish a missing payment row and a purchase left before charge for merchant review.
+* Changed - Public rate limits now use a fixed window.
+* Changed - Return confirmation actions are atomic under the per-payment lock, and the completed-payment guard applies only to return replay.
 
 [See changelog for all versions](https://github.com/CHIPAsia/chip-for-formidable-forms/releases).
 
