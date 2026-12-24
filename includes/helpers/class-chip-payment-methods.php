@@ -209,8 +209,16 @@ class FrmChipPaymentMethods {
 		$group_members = array_merge( self::DUITNOW_GROUP, self::SHOPEE_GROUP );
 		$final         = array_values( array_diff( $expanded, $group_members ) );
 		$final         = array_merge( $final, $resolved );
+		$final         = array_values( array_unique( $final ) );
 
-		return array_values( array_unique( $final ) );
+		// A configured restriction that resolves to nothing must not become an
+		// empty whitelist (which CHIP treats as "all methods"). Keep the configured
+		// identifiers so the restriction stays closed rather than failing open.
+		if ( ! $final && $expanded ) {
+			return $expanded;
+		}
+
+		return $final;
 	}
 
 	/**

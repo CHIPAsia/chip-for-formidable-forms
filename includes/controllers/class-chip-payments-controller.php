@@ -35,15 +35,15 @@ class FrmChipPaymentsController {
 			return;
 		}
 
+		check_ajax_referer( 'frm_trans_ajax', 'nonce' );
+		FrmAppHelper::permission_check( 'frm_edit_entries' );
+
 		$payments = new FrmTransLitePayment();
 		$payment  = $payments->get_one( $payment_id );
 
 		if ( ! $payment || FrmChipHooksController::GATEWAY !== $payment->paysys ) {
 			return;
 		}
-
-		check_ajax_referer( 'frm_trans_ajax', 'nonce' );
-		FrmAppHelper::permission_check( 'frm_edit_entries' );
 
 		if ( 'complete' !== $payment->status ) {
 			self::respond( false, __( 'Only completed payments can be refunded.', 'chip-for-formidable-forms' ) );
