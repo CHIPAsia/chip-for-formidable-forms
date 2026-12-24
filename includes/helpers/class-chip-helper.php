@@ -448,7 +448,7 @@ class FrmChipHelper {
 		}
 
 		// Strip anything left over from a previous return so it cannot loop.
-		$referer = remove_query_arg( array( 'frmchip', 'frmchipst', 'frmchip_error' ), $referer );
+		$referer = remove_query_arg( array( 'frmchip', 'frmchipst', 'frmchip_error', 'frmchip_rt' ), $referer );
 
 		FrmEntryMeta::add_entry_meta(
 			$entry_id,
@@ -497,5 +497,39 @@ class FrmChipHelper {
 		}
 
 		return (string) $meta['referer'];
+	}
+
+	/**
+	 * Whether a public action from this client is still inside its rate limit.
+	 *
+	 * Used on the unauthenticated return and callback paths so a loop over entry
+	 * or purchase ids cannot turn into an unbounded number of CHIP API calls and
+	 * database lock waits.
+	 *
+	 * @param string $action Rate-limit bucket, for example return or callback.
+	 * @param int    $limit  Requests allowed in the window.
+	 * @param int    $window Window length in seconds.
+	 * @return bool False when the caller should be throttled.
+	 */
+	public static function allow_rate_limit( $action, $limit, $window ) {
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotValidated
+		$ip = isset( $_SERVER['REMOTE_ADDR'] )
+			? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) )
+			: '';
+
+		if ( '' === $ip ) {
+			return true;
+		}
+
+		$key   = 'frm_chip_rl_' . md5( (string) $action . '|' . $ip );
+		$count = (int) get_transient( $key );
+
+		if ( $count >= (int) $limit ) {
+			return false;
+		}
+
+		set_transient( $key, $count + 1, max( 1, (int) $window ) );
+
+		return true;
 	}
 }

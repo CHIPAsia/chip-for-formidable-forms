@@ -57,6 +57,10 @@ class FrmChipCallbackController {
 
 		$purchase_id = sanitize_text_field( (string) $payload['id'] );
 
+		if ( ! FrmChipHelper::allow_rate_limit( 'callback', 120, 60 ) ) {
+			self::respond( 429, 'Too many requests' );
+		}
+
 		$payment = FrmChipSettlement::get_payment_by_purchase( $purchase_id );
 
 		if ( ! $payment ) {

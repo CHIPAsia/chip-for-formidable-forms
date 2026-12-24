@@ -125,7 +125,20 @@ class FrmChipActionsController {
 		// resolve them to admin-ajax.php.
 		FrmChipHelper::store_referer( $entry->id );
 
-		$params = self::build_purchase_params( $action, $entry, $form, $amount );
+		// A return replay may re-run the form's payment action. Do not create a
+		// second CHIP purchase for an entry whose payment already completed.
+		if ( self::entry_has_completed_payment( (int) $entry->id, (int) $action->ID ) ) {
+			FrmChipHelper::log( 'Payment action skipped: entry already paid', array( 'entry' => $entry->id ) );
+
+			$response['success']      = true;
+			$response['running']      = false;
+			$response['run_triggers'] = false;
+
+			return $response;
+		}
+
+		$return_token = wp_generate_password( 32, false, false );
+		$params       = self::build_purchase_params( $action, $entry, $form, $amount, $return_token );
 
 		if ( is_wp_error( $params ) ) {
 			$response['error'] = $params->get_error_message();
@@ -149,7 +162,7 @@ class FrmChipActionsController {
 
 		$is_recurring = 'recurring' === $action->post_content['type'];
 
-		$payment_id = self::record_pending_payment( $action, $entry, $purchase, $amount, $is_recurring );
+		$payment_id = self::record_pending_payment( $action, $entry, $purchase, $amount, $is_recurring, $return_token );
 
 		if ( is_wp_error( $payment_id ) ) {
 			$response['error'] = $payment_id->get_error_message();
@@ -183,9 +196,17 @@ class FrmChipActionsController {
 	 * @param array    $purchase     CHIP purchase response.
 	 * @param int      $amount       Amount in minor units.
 	 * @param bool     $is_recurring Whether this is a recurring payment.
+	 * @param string   $return_token Per-payment token that binds the return URL.
 	 * @return int|WP_Error Payment row ID.
 	 */
-	private static function record_pending_payment( $action, $entry, $purchase, $amount, $is_recurring ) {
+	private static function record_pending_payment(
+		$action,
+		$entry,
+		$purchase,
+		$amount,
+		$is_recurring,
+		$return_token = ''
+	) {
 		$settings = FrmChipSettings::get_settings();
 
 		$payment = new FrmTransLitePayment();
@@ -210,6 +231,13 @@ class FrmChipActionsController {
 			);
 
 			return new WP_Error( 'chip_payment_not_recorded', $message );
+		}
+
+		if ( '' !== (string) $return_token ) {
+			FrmChipSettlement::update_payment_meta(
+				(int) $payment_id,
+				array( 'chip_return_token' => (string) $return_token )
+			);
 		}
 
 		if ( $is_recurring ) {
@@ -306,13 +334,14 @@ class FrmChipActionsController {
 	/**
 	 * Build the CHIP purchase payload for a submission.
 	 *
-	 * @param WP_Post  $action Payment action.
-	 * @param stdClass $entry  Entry.
-	 * @param stdClass $form   Form.
-	 * @param int      $amount Amount in minor units.
+	 * @param WP_Post  $action       Payment action.
+	 * @param stdClass $entry        Entry.
+	 * @param stdClass $form         Form.
+	 * @param int      $amount       Amount in minor units.
+	 * @param string   $return_token Per-payment token added to the return URLs.
 	 * @return array|WP_Error
 	 */
-	private static function build_purchase_params( $action, $entry, $form, $amount ) {
+	private static function build_purchase_params( $action, $entry, $form, $amount, $return_token = '' ) {
 		$settings = FrmChipSettings::get_settings();
 
 		if ( ! $settings->is_configured() ) {
@@ -404,9 +433,9 @@ class FrmChipActionsController {
 			// stays in control of payer communication.
 			'send_receipt'     => false,
 			'success_callback' => self::get_callback_url(),
-			'success_redirect' => self::get_return_url( $form, $entry, 'success' ),
-			'failure_redirect' => self::get_return_url( $form, $entry, 'failed' ),
-			'cancel_redirect'  => self::get_return_url( $form, $entry, 'cancelled' ),
+			'success_redirect' => self::get_return_url( $form, $entry, 'success', $return_token ),
+			'failure_redirect' => self::get_return_url( $form, $entry, 'failed', $return_token ),
+			'cancel_redirect'  => self::get_return_url( $form, $entry, 'cancelled', $return_token ),
 			'client'           => $client,
 			'purchase'         => array(
 				'currency'   => FrmChipHelper::CURRENCY,
@@ -639,10 +668,11 @@ class FrmChipActionsController {
 	 *
 	 * @param stdClass $form   Form.
 	 * @param stdClass $entry  Entry.
-	 * @param string   $status success|failed|cancelled.
+	 * @param string   $status       success|failed|cancelled.
+	 * @param string   $return_token Per-payment token for the return URL.
 	 * @return string
 	 */
-	private static function get_return_url( $form, $entry, $status ) {
+	private static function get_return_url( $form, $entry, $status, $return_token = '' ) {
 		$base = wp_get_referer();
 
 		if ( ! $base ) {
@@ -659,13 +689,16 @@ class FrmChipActionsController {
 		 */
 		$base = apply_filters( 'frm_chip_return_url', $base, $form, $entry, $status );
 
-		return add_query_arg(
-			array(
-				'frmchip'   => (int) $entry->id,
-				'frmchipst' => $status,
-			),
-			$base
+		$args = array(
+			'frmchip'   => (int) $entry->id,
+			'frmchipst' => $status,
 		);
+
+		if ( '' !== (string) $return_token ) {
+			$args[ FrmChipReturnController::RETURN_TOKEN_ARG ] = (string) $return_token;
+		}
+
+		return add_query_arg( $args, $base );
 	}
 
 	/**
@@ -881,5 +914,33 @@ class FrmChipActionsController {
 	 */
 	public static function get_receipt_link( $receipt ) {
 		return esc_html( $receipt );
+	}
+
+	/**
+	 * Whether an entry already has a completed CHIP payment for this action.
+	 *
+	 * @param int $entry_id  Entry ID.
+	 * @param int $action_id Payment action ID.
+	 * @return bool
+	 */
+	private static function entry_has_completed_payment( $entry_id, $action_id ) {
+		$payments = new FrmTransLitePayment();
+		$rows     = $payments->get_all_for_entry( $entry_id );
+
+		foreach ( (array) $rows as $row ) {
+			if ( FrmChipHooksController::GATEWAY !== (string) $row->paysys ) {
+				continue;
+			}
+
+			if ( isset( $row->action_id ) && (int) $row->action_id !== (int) $action_id ) {
+				continue;
+			}
+
+			if ( 'complete' === (string) $row->status ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

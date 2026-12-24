@@ -297,15 +297,15 @@ class FrmChipSubscriptionsController {
 			return;
 		}
 
+		check_ajax_referer( 'frm_chip_retry_renewal', 'nonce' );
+		FrmAppHelper::permission_check( self::MANAGE_CAPABILITY );
+
 		$subscriptions = new FrmTransLiteSubscription();
 		$subscription  = $subscriptions->get_one( $sub_id );
 
 		if ( ! $subscription || FrmChipHooksController::GATEWAY !== $subscription->paysys ) {
 			return;
 		}
-
-		check_ajax_referer( 'frm_chip_retry_renewal', 'nonce' );
-		FrmAppHelper::permission_check( self::MANAGE_CAPABILITY );
 
 		// Which action was asked for. The button states it, but the server decides
 		// what each one is allowed to do rather than trusting the form: a request
@@ -855,15 +855,15 @@ class FrmChipSubscriptionsController {
 			return;
 		}
 
+		check_ajax_referer( 'frm_trans_ajax', 'nonce' );
+		FrmAppHelper::permission_check( 'frm_edit_entries' );
+
 		$subscriptions = new FrmTransLiteSubscription();
 		$subscription  = $subscriptions->get_one( $sub_id );
 
 		if ( ! $subscription || FrmChipHooksController::GATEWAY !== $subscription->paysys ) {
 			return;
 		}
-
-		check_ajax_referer( 'frm_trans_ajax', 'nonce' );
-		FrmAppHelper::permission_check( 'frm_edit_entries' );
 
 		$api = FrmChipAppController::api();
 

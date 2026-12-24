@@ -592,6 +592,15 @@ class FrmChipRenewals {
 	 * @return string charged|failed|skipped.
 	 */
 	private static function charge_locked( $api, $subscription, $token, $settings, $early = false ) {
+		// A previous attempt may have left an unresolved charge (a pending_charge
+		// response or a lost HTTP response). Verify it before starting another
+		// purchase so the saved token is not charged twice for one period.
+		$pending = self::get_pending_payment_id( $subscription );
+
+		if ( '' !== $pending ) {
+			return self::reconcile_pending_charge( $subscription, $early );
+		}
+
 		$amount = FrmChipHelper::to_minor_units( $subscription->amount );
 
 		$purchase = self::create_renewal_purchase( $api, $subscription, $amount, $settings );
@@ -600,23 +609,39 @@ class FrmChipRenewals {
 			return self::handle_charge_failure( $subscription, $purchase, '', $early );
 		}
 
+		// Record the payment before charging, so a response that is lost in
+		// transit still leaves the purchase id on this site for reconciliation
+		// and for a callback to match.
+		self::record_payment( $subscription, $purchase['id'], $amount, $settings );
+		self::set_pending_payment( $subscription, $purchase['id'] );
+
 		$charged = $api->charge_purchase( $purchase['id'], $token );
 
 		if ( is_wp_error( $charged ) ) {
-			return self::handle_charge_failure( $subscription, $charged, $purchase['id'], $early );
+			return self::handle_charge_purchase_error( $api, $subscription, $purchase['id'], $charged, $early );
 		}
 
-		// A charge can come back as pending_charge while the acquirer works; the
-		// outcome then arrives by callback like any other purchase, so the
-		// payment row is recorded as pending and settlement takes over.
 		$status = isset( $charged['status'] ) ? (string) $charged['status'] : '';
 
-		self::record_payment( $subscription, $purchase['id'], $amount, $settings );
+		if ( FrmChipSettlement::is_failed( $status ) ) {
+			$reason = __( 'The renewal charge failed.', 'chip-for-formidable-forms' );
+
+			FrmChipSettlement::mark_failed( $purchase['id'], $reason );
+			self::clear_pending_payment_for( $subscription, $purchase['id'] );
+
+			return self::handle_charge_failure(
+				$subscription,
+				new WP_Error( 'chip_charge_failed', $reason ),
+				$purchase['id'],
+				$early
+			);
+		}
 
 		if ( 'paid' === $status ) {
-			// The charge already succeeded, so advance the schedule now. The
-			// callback will settle the payment row itself.
-			self::advance_schedule( $subscription );
+			// Do not advance here: settlement advances the schedule exactly once
+			// when the paid payment is applied. Keeping the pending marker until
+			// then also stops the next run from charging again if the callback is
+			// delayed.
 			FrmChipHelper::log(
 				'Renewal charged',
 				array(
@@ -640,6 +665,268 @@ class FrmChipRenewals {
 		);
 
 		return 'charged';
+	}
+
+	/**
+	 * Handle a charge_purchase error after the payment was already recorded.
+	 *
+	 * A transport failure is ambiguous: CHIP may have processed the charge even
+	 * though the response never arrived. Re-check the purchase before deciding
+	 * it did not happen.
+	 *
+	 * @param FrmChipApi $api          API client.
+	 * @param stdClass   $subscription Subscription row.
+	 * @param string     $purchase_id  Purchase that was charged.
+	 * @param WP_Error   $error        Charge error.
+	 * @param bool       $early        Charging a cycle that is not due yet.
+	 * @return string charged|failed|skipped.
+	 */
+	private static function handle_charge_purchase_error( $api, $subscription, $purchase_id, $error, $early ) {
+		$code = $error->get_error_code();
+		$data = $error->get_error_data();
+		$http = isset( $data['status'] ) ? (int) $data['status'] : 0;
+
+		if ( self::is_transient_failure( $code, $http ) ) {
+			$purchase = $api->get_purchase( $purchase_id );
+
+			if ( is_wp_error( $purchase ) ) {
+				FrmChipHelper::log(
+					'Renewal charge outcome unknown; will re-check before retrying',
+					array(
+						'sub'      => $subscription->id,
+						'purchase' => $purchase_id,
+						'error'    => $purchase->get_error_message(),
+					)
+				);
+
+				return 'skipped';
+			}
+
+			$status = isset( $purchase['status'] ) ? (string) $purchase['status'] : '';
+
+			if ( FrmChipSettlement::is_paid( $status ) ) {
+				$result = FrmChipSettlement::verify_and_settle( $purchase_id, $purchase );
+
+				if ( ! is_wp_error( $result ) ) {
+					return 'charged';
+				}
+
+				FrmChipHelper::log( 'Renewal settlement failed after transport error', $result->get_error_message() );
+
+				return 'skipped';
+			}
+
+			if ( FrmChipSettlement::is_failed( $status ) ) {
+				$result = FrmChipSettlement::verify_and_settle( $purchase_id, $purchase );
+
+				if ( is_wp_error( $result ) ) {
+					FrmChipHelper::log( 'Renewal failure settlement failed', $result->get_error_message() );
+
+					return 'skipped';
+				}
+
+				self::clear_pending_payment_for( $subscription, $purchase_id );
+				$reason = __( 'The renewal charge failed.', 'chip-for-formidable-forms' );
+
+				return self::handle_charge_failure(
+					$subscription,
+					new WP_Error( 'chip_charge_failed', $reason ),
+					$purchase_id,
+					$early
+				);
+			}
+
+			// Still pending or processing: keep the marker so the next run checks
+			// this purchase instead of charging the card again.
+			FrmChipHelper::log(
+				'Renewal charge pending after transport error',
+				array(
+					'sub'      => $subscription->id,
+					'purchase' => $purchase_id,
+					'status'   => $status,
+				)
+			);
+
+			return 'skipped';
+		}
+
+		FrmChipSettlement::mark_failed( $purchase_id, $error->get_error_message() );
+		self::clear_pending_payment_for( $subscription, $purchase_id );
+
+		return self::handle_charge_failure( $subscription, $error, $purchase_id, $early );
+	}
+
+	/**
+	 * Reconcile a renewal charge that was left unresolved by an earlier attempt.
+	 *
+	 * @param stdClass $subscription Subscription row.
+	 * @param bool     $early        Charging a cycle that is not due yet.
+	 * @return string charged|failed|skipped.
+	 */
+	private static function reconcile_pending_charge( $subscription, $early ) {
+		$pending_id = self::get_pending_payment_id( $subscription );
+		$result     = FrmChipSettlement::verify_and_settle( $pending_id );
+
+		if ( is_wp_error( $result ) ) {
+			if ( 'chip_purchase_not_found' === $result->get_error_code() ) {
+				self::clear_pending_payment_for( $subscription, $pending_id );
+			}
+
+			FrmChipHelper::log(
+				'Renewal pending charge could not be verified',
+				array(
+					'sub'      => $subscription->id,
+					'purchase' => $pending_id,
+					'error'    => $result->get_error_message(),
+				)
+			);
+
+			return 'skipped';
+		}
+
+		$status = isset( $result['purchase']['status'] ) ? (string) $result['purchase']['status'] : '';
+
+		if ( FrmChipSettlement::is_paid( $status ) ) {
+			return 'charged';
+		}
+
+		if ( FrmChipSettlement::is_failed( $status ) ) {
+			self::clear_pending_payment_for( $subscription, $pending_id );
+			$reason = __( 'The pending renewal charge failed.', 'chip-for-formidable-forms' );
+
+			return self::handle_charge_failure(
+				$subscription,
+				new WP_Error( 'chip_charge_failed', $reason ),
+				$pending_id,
+				$early
+			);
+		}
+
+		FrmChipHelper::log(
+			'Renewal pending charge still unresolved',
+			array(
+				'sub'      => $subscription->id,
+				'purchase' => $pending_id,
+				'status'   => $status,
+			)
+		);
+
+		return 'skipped';
+	}
+
+	/**
+	 * Get the receipt id of an unresolved renewal charge, if any.
+	 *
+	 * The subscription meta is the fast path for charges created after this
+	 * plugin version; the payment-row lookup covers a charge left pending by an
+	 * earlier version.
+	 *
+	 * @param stdClass $subscription Subscription row.
+	 * @return string Purchase id, or empty string.
+	 */
+	private static function get_pending_payment_id( $subscription ) {
+		$meta = self::get_meta( $subscription );
+
+		if ( ! empty( $meta['chip_pending_payment_id'] ) ) {
+			return sanitize_text_field( (string) $meta['chip_pending_payment_id'] );
+		}
+
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$purchase_id = $wpdb->get_var(
+			$wpdb->prepare(
+				'SELECT receipt_id FROM ' . $wpdb->prefix . 'frm_payments
+				 WHERE paysys = %s AND sub_id = %s AND receipt_id <> %s
+				   AND ( status = %s OR ( status = %s AND meta_value NOT LIKE %s ) )
+				 ORDER BY created_at DESC LIMIT 1',
+				FrmChipHooksController::GATEWAY,
+				(string) $subscription->id,
+				'',
+				'pending',
+				'processing',
+				'%pending_refund%'
+			)
+		);
+
+		return $purchase_id ? sanitize_text_field( (string) $purchase_id ) : '';
+	}
+
+	/**
+	 * Remember an unresolved renewal charge on the subscription.
+	 *
+	 * @param stdClass $subscription Subscription row.
+	 * @param string   $purchase_id  CHIP purchase id.
+	 * @return void
+	 */
+	private static function set_pending_payment( $subscription, $purchase_id ) {
+		$meta = self::get_meta( $subscription );
+
+		$meta['chip_pending_payment_id'] = (string) $purchase_id;
+
+		self::update_subscription(
+			$subscription,
+			array(
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- column on frm_subscriptions, not postmeta.
+				'meta_value' => $meta,
+			)
+		);
+	}
+
+	/**
+	 * Clear an unresolved renewal charge marker, optionally only for one purchase.
+	 *
+	 * @param int|string $subscription_id Subscription id.
+	 * @param string     $purchase_id     Purchase id to match, or empty for any.
+	 * @return void
+	 */
+	public static function clear_pending_payment( $subscription_id, $purchase_id = '' ) {
+		$subscription_id = absint( $subscription_id );
+
+		if ( ! $subscription_id ) {
+			return;
+		}
+
+		$subscriptions = new FrmTransLiteSubscription();
+		$subscription  = $subscriptions->get_one( $subscription_id );
+
+		if (
+			! $subscription ||
+			FrmChipHooksController::GATEWAY !== (string) $subscription->paysys
+		) {
+			return;
+		}
+
+		self::clear_pending_payment_for( $subscription, $purchase_id );
+	}
+
+	/**
+	 * Clear an unresolved renewal charge marker on an in-memory row and in storage.
+	 *
+	 * @param stdClass $subscription Subscription row.
+	 * @param string   $purchase_id  Purchase id to match, or empty for any.
+	 * @return void
+	 */
+	private static function clear_pending_payment_for( $subscription, $purchase_id = '' ) {
+		$meta = self::get_meta( $subscription );
+
+		if ( empty( $meta['chip_pending_payment_id'] ) ) {
+			return;
+		}
+
+		if ( '' !== (string) $purchase_id && (string) $meta['chip_pending_payment_id'] !== (string) $purchase_id ) {
+			return;
+		}
+
+		unset( $meta['chip_pending_payment_id'] );
+
+		self::update_subscription(
+			$subscription,
+			array(
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- column on frm_subscriptions, not postmeta.
+				'meta_value' => $meta,
+			)
+		);
 	}
 
 	/**
@@ -1401,6 +1688,23 @@ class FrmChipRenewals {
 
 		$previous = (string) $subscription->sub_id;
 
+		// Re-read before writing: a cancel committed while the CHIP lookups above
+		// were in flight must not be overwritten. The UPDATE below also requires
+		// the status to be unchanged, closing the remaining window.
+		$subscriptions = new FrmTransLiteSubscription();
+		$current       = $subscriptions->get_one( (int) $subscription->id );
+
+		if (
+			! $current ||
+			FrmChipHooksController::GATEWAY !== (string) $current->paysys ||
+			! in_array( (string) $current->status, array( 'active', 'failed' ), true )
+		) {
+			return new WP_Error(
+				'chip_card_update_cancelled',
+				__( 'This subscription is cancelled, so there is nothing to charge.', 'chip-for-formidable-forms' )
+			);
+		}
+
 		$meta = self::get_meta( $subscription );
 
 		unset( $meta['chip_card_update_purchase'] );
@@ -1409,16 +1713,39 @@ class FrmChipRenewals {
 		unset( $meta['chip_renewal_failures'] );
 		unset( $meta['chip_renewal_consecutive_failures'] );
 
-		self::update_subscription(
-			$subscription,
+		global $wpdb;
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$updated = $wpdb->update(
+			$wpdb->prefix . 'frm_subscriptions',
 			array(
 				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- column on frm_subscriptions, not postmeta.
-				'meta_value' => $meta,
+				'meta_value' => maybe_serialize( $meta ),
 				// A card update is also the payer's intent to continue.
 				'status'     => 'active',
 				'sub_id'     => (string) $purchase_id,
-			)
+			),
+			array(
+				'id'     => (int) $current->id,
+				'status' => (string) $current->status,
+			),
+			array( '%s', '%s', '%s' ),
+			array( '%d', '%s' )
 		);
+
+		if ( false === $updated || 0 === $updated ) {
+			return new WP_Error(
+				'chip_card_update_status_changed',
+				__(
+					'This subscription changed while the card was being saved. Please try the link again.',
+					'chip-for-formidable-forms'
+				)
+			);
+		}
+
+		$subscription->meta_value = maybe_serialize( $meta );
+		$subscription->status     = 'active';
+		$subscription->sub_id     = (string) $purchase_id;
 
 		// Release the old token so the dead card cannot be charged again.
 		if ( '' !== $previous && $previous !== (string) $purchase_id ) {

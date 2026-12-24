@@ -47,6 +47,13 @@ class FrmChipReturnController {
 	const CARD_KEY_ARG = 'frmchip_key';
 
 	/**
+	 * Query arg carrying the per-payment return token.
+	 *
+	 * @var string
+	 */
+	const RETURN_TOKEN_ARG = 'frmchip_rt';
+
+	/**
 	 * Maybe render the payment result instead of the form.
 	 *
 	 * Hooked to frm_filter_final_form, which passes the finished form HTML.
@@ -73,17 +80,35 @@ class FrmChipReturnController {
 			return $html;
 		}
 
-		// Only take over for forms that actually used CHIP.
-		$payments = self::get_settleable_payments( $entry_id );
+		$token   = (string) FrmAppHelper::simple_get( self::RETURN_TOKEN_ARG, 'sanitize_text_field' );
+		$payment = self::find_return_payment( $entry_id, $token );
 
-		if ( ! $payments ) {
-			// Nothing left to settle. If the entry has a CHIP payment at all it
-			// already reached a final state, so show the result rather than the
-			// form so a returning payer is not asked to pay again.
-			return self::maybe_show_final_result( $html, $entry_id, $form, $entry );
+		if ( ! $payment ) {
+			// The entry id alone is not authority for another payer's outcome.
+			return $html;
 		}
 
-		$result = self::settle_all( $payments );
+		$status = (string) $payment->status;
+
+		if ( in_array( $status, array( 'complete', 'failed', 'canceled', 'refunded' ), true ) ) {
+			return self::maybe_show_final_result( $html, $payment, $form, $entry );
+		}
+
+		// The return URL is public; bound how often one client or entry can make
+		// this path call the CHIP API.
+		if ( ! FrmChipHelper::allow_rate_limit( 'return', 60, 60 ) ) {
+			return self::insert_message( $html, self::get_pending_message() );
+		}
+
+		$throttle_key = 'frm_chip_return_' . (int) $entry_id;
+
+		if ( get_transient( $throttle_key ) ) {
+			return self::insert_message( $html, self::get_pending_message() );
+		}
+
+		set_transient( $throttle_key, 1, 5 );
+
+		$result = FrmChipSettlement::verify_and_settle( $payment->receipt_id );
 
 		if ( is_wp_error( $result ) ) {
 			FrmChipHelper::log( 'Return verification failed', $result->get_error_message() );
@@ -96,18 +121,64 @@ class FrmChipReturnController {
 
 		$purchase = $result['purchase'];
 		$status   = isset( $purchase['status'] ) ? (string) $purchase['status'] : '';
+		$settled  = ! empty( $result['payment'] ) ? $result['payment'] : $payment;
 
 		if ( FrmChipSettlement::is_paid( $status ) ) {
-			return self::render_success( $html, $form, $entry );
+			return self::render_success( $html, $form, $entry, $settled );
 		}
 
 		if ( FrmChipSettlement::is_failed( $status ) ) {
-			return self::insert_message( $html, self::get_failure_message( $purchase ) );
+			return self::insert_message( $html, self::get_failure_message() );
 		}
 
 		// Anything still in flight: tell the payer to wait for confirmation
 		// rather than implying the payment succeeded or failed.
 		return self::insert_message( $html, self::get_pending_message() );
+	}
+
+	/**
+	 * Find the payment row a return URL is allowed to act on.
+	 *
+	 * New purchases carry a random per-payment token in the return URL and the
+	 * token is stored on the payment row. Requests without one are accepted only
+	 * for an unsettled payment created before that token existed, so a payer
+	 * already mid-checkout when the plugin updates is not stranded.
+	 *
+	 * @param int    $entry_id Entry ID.
+	 * @param string $token    Supplied return token.
+	 * @return stdClass|null
+	 */
+	private static function find_return_payment( $entry_id, $token ) {
+		$payments = new FrmTransLitePayment();
+		$rows     = $payments->get_all_for_entry( $entry_id );
+		$legacy   = null;
+
+		foreach ( (array) $rows as $row ) {
+			if ( FrmChipHooksController::GATEWAY !== (string) $row->paysys || empty( $row->receipt_id ) ) {
+				continue;
+			}
+
+			$meta   = FrmChipSettlement::get_payment_meta( $row );
+			$stored = isset( $meta['chip_return_token'] ) ? (string) $meta['chip_return_token'] : '';
+
+			if ( '' !== $token ) {
+				if ( '' !== $stored && hash_equals( $stored, $token ) ) {
+					return $row;
+				}
+
+				continue;
+			}
+
+			if (
+				'' === $stored &&
+				in_array( (string) $row->status, array( 'pending', 'processing' ), true ) &&
+				null === $legacy
+			) {
+				$legacy = $row;
+			}
+		}
+
+		return $legacy;
 	}
 
 	/**
@@ -308,33 +379,21 @@ class FrmChipReturnController {
 	 * The form is replaced rather than shown again so they are not invited to
 	 * pay a second time.
 	 *
-	 * @param string   $html     Form HTML.
-	 * @param int      $entry_id Entry ID.
-	 * @param stdClass $form     Form.
-	 * @param stdClass $entry    Entry.
+	 * @param string   $html    Form HTML.
+	 * @param stdClass $payment Payment row.
+	 * @param stdClass $form    Form.
+	 * @param stdClass $entry   Entry.
 	 * @return string
 	 */
-	private static function maybe_show_final_result( $html, $entry_id, $form, $entry ) {
-		$payments = new FrmTransLitePayment();
-		$rows     = $payments->get_all_for_entry( $entry_id );
+	private static function maybe_show_final_result( $html, $payment, $form, $entry ) {
+		$status = (string) $payment->status;
 
-		foreach ( (array) $rows as $row ) {
-			if ( FrmChipHooksController::GATEWAY !== $row->paysys ) {
-				continue;
-			}
+		if ( 'complete' === $status ) {
+			return self::render_success( $html, $form, $entry, $payment );
+		}
 
-			if ( 'complete' === (string) $row->status ) {
-				return self::render_success( $html, $form, $entry );
-			}
-
-			if ( 'failed' === (string) $row->status ) {
-				return self::insert_message(
-					$html,
-					'<div class="frm_error_style">'
-						. esc_html__( 'Your payment was not completed.', 'chip-for-formidable-forms' )
-						. '</div>'
-				);
-			}
+		if ( in_array( $status, array( 'failed', 'canceled', 'refunded' ), true ) ) {
+			return self::insert_message( $html, self::get_failure_message() );
 		}
 
 		return $html;
@@ -343,12 +402,24 @@ class FrmChipReturnController {
 	/**
 	 * Run the form's own confirmation for a verified payment.
 	 *
-	 * @param string   $html  Original form HTML.
-	 * @param stdClass $form  Form.
-	 * @param stdClass $entry Entry.
+	 * The confirmation/email actions run once per payment; a reload of the return
+	 * URL shows the generic acknowledgement instead of firing them again.
+	 *
+	 * @param string   $html    Original form HTML.
+	 * @param stdClass $form    Form.
+	 * @param stdClass $entry   Entry.
+	 * @param stdClass $payment Payment row.
 	 * @return string
 	 */
-	private static function render_success( $html, $form, $entry ) {
+	private static function render_success( $html, $form, $entry, $payment ) {
+		$meta = FrmChipSettlement::get_payment_meta( $payment );
+
+		if ( ! empty( $meta['chip_return_actions_ran'] ) ) {
+			return self::insert_message( $html, self::get_success_message() );
+		}
+
+		FrmChipSettlement::update_payment_meta( $payment, array( 'chip_return_actions_ran' => 1 ) );
+
 		$atts = array(
 			'form'     => $form,
 			'entry_id' => $entry->id,
@@ -407,43 +478,12 @@ class FrmChipReturnController {
 	/**
 	 * Build the failure notice.
 	 *
-	 * @param array $purchase Decoded CHIP purchase.
 	 * @return string
 	 */
-	private static function get_failure_message( $purchase ) {
-		$message = __( 'Your payment was not completed.', 'chip-for-formidable-forms' );
-
-		$reason = self::get_failure_reason( $purchase );
-
-		if ( '' !== $reason ) {
-			$message .= ' ' . $reason;
-		}
-
-		return '<div class="frm_error_style">' . esc_html( $message ) . '</div>';
-	}
-
-	/**
-	 * Extract a human readable failure reason from a purchase.
-	 *
-	 * @param array $purchase Decoded CHIP purchase.
-	 * @return string
-	 */
-	private static function get_failure_reason( $purchase ) {
-		$attempts = isset( $purchase['transaction_data']['attempts'] )
-			? $purchase['transaction_data']['attempts']
-			: array();
-
-		if ( ! is_array( $attempts ) || ! $attempts ) {
-			return '';
-		}
-
-		$latest = reset( $attempts );
-
-		if ( is_array( $latest ) && ! empty( $latest['error']['message'] ) ) {
-			return (string) $latest['error']['message'];
-		}
-
-		return '';
+	private static function get_failure_message() {
+		return '<div class="frm_error_style">'
+			. esc_html__( 'Your payment was not completed.', 'chip-for-formidable-forms' )
+			. '</div>';
 	}
 
 	/**

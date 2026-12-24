@@ -97,34 +97,10 @@ class FrmChipSettlement {
 			return false;
 		}
 
-		$payment_row = new FrmTransLitePayment();
-
-		// Record the raw CHIP payload so the payment screen shows the history.
-		$payment_row->update(
-			$payment->id,
-			array(
-				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- writing meta, not querying it.
-				'meta_value' => array(
-					'chip_status'   => $chip_status,
-					'chip_purchase' => self::summarise( $purchase ),
-				),
-			)
-		);
-
-		if ( self::is_paid( $chip_status ) ) {
-			self::settle_subscription( $purchase, $payment );
-			// A paid renewal moves the subscription on to its next period.
-			self::advance_renewal( $payment );
-		}
-
-		if ( $new_status === $payment->status ) {
-			// Nothing changed, so no triggers should run again.
-			return false;
-		}
-
 		// A purchase paid for less than the order is a partial payment, not a
 		// completed one. It is recorded as held rather than complete so the order
-		// is not treated as fulfilled, and the merchant can see why.
+		// is not treated as fulfilled, and the merchant can see why. This check
+		// runs before any subscription side effect below.
 		if ( self::is_paid( $chip_status ) && ! self::amount_matches( $purchase, $payment ) ) {
 			$new_status             = 'pending';
 			$payment->chip_mismatch = true;
@@ -139,11 +115,133 @@ class FrmChipSettlement {
 			);
 		}
 
+		if ( $new_status === $payment->status ) {
+			// Nothing changed, so no triggers should run again. Clear any
+			// pending-charge marker once the payment reached a final state.
+			if ( in_array( (string) $payment->status, array( 'complete', 'failed', 'canceled', 'refunded' ), true ) ) {
+				FrmChipRenewals::clear_pending_payment( $payment->sub_id, $payment->receipt_id );
+			}
+
+			return false;
+		}
+
+		// Settle the subscription only after the guard and amount checks. A
+		// subscription that was already active is a renewal and moves forward one
+		// period; one activated by this payment (a first payment) must not move.
+		if ( self::is_paid( $chip_status ) && 'complete' === $new_status ) {
+			$subscription_state = self::settle_subscription( $purchase, $payment );
+
+			if ( 'active' === $subscription_state ) {
+				self::advance_renewal( $payment );
+			}
+		}
+
+		// Record the raw CHIP payload so the payment screen shows the history.
+		self::update_payment_meta(
+			$payment,
+			array(
+				'chip_status'   => $chip_status,
+				'chip_purchase' => self::summarise( $purchase ),
+			)
+		);
+
 		// change_payment_status persists the status and fires the payment status
 		// triggers, which is what lets merchant emails react to the outcome.
 		FrmTransLitePaymentsController::change_payment_status( $payment, $new_status );
 
+		if ( in_array( $new_status, array( 'complete', 'failed', 'canceled', 'refunded' ), true ) ) {
+			FrmChipRenewals::clear_pending_payment( $payment->sub_id, $payment->receipt_id );
+		}
+
 		return true;
+	}
+
+	/**
+	 * Read the plugin's meta from a payment row.
+	 *
+	 * @param stdClass|int $payment Payment row or ID.
+	 * @return array
+	 */
+	public static function get_payment_meta( $payment ) {
+		if ( is_numeric( $payment ) ) {
+			$payments = new FrmTransLitePayment();
+			$payment  = $payments->get_one( (int) $payment );
+		}
+
+		if ( ! is_object( $payment ) || empty( $payment->meta_value ) ) {
+			return array();
+		}
+
+		$decoded = maybe_unserialize( $payment->meta_value );
+
+		return is_array( $decoded ) ? $decoded : array();
+	}
+
+	/**
+	 * Merge fields into the plugin meta on a payment row.
+	 *
+	 * The return token and the one-time confirmation marker share the payment's
+	 * meta_value with the CHIP status history, so existing keys must be kept.
+	 *
+	 * @param stdClass|int $payment Payment row or ID.
+	 * @param array        $updates Fields to merge.
+	 * @return void
+	 */
+	public static function update_payment_meta( $payment, $updates ) {
+		$payment_id = is_object( $payment ) ? (int) $payment->id : (int) $payment;
+
+		if ( ! $payment_id ) {
+			return;
+		}
+
+		$row = is_object( $payment ) && isset( $payment->meta_value ) ? $payment : null;
+
+		if ( ! $row ) {
+			$payments = new FrmTransLitePayment();
+			$row      = $payments->get_one( $payment_id );
+		}
+
+		$meta = self::get_payment_meta( $row );
+		$meta = array_merge( $meta, (array) $updates );
+
+		$payment_row = new FrmTransLitePayment();
+		$payment_row->update(
+			$payment_id,
+			array(
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- writing meta, not querying it.
+				'meta_value' => $meta,
+			)
+		);
+
+		if ( is_object( $payment ) ) {
+			$payment->meta_value = maybe_serialize( $meta );
+		}
+	}
+
+	/**
+	 * Mark a pending renewal payment failed after a confirmed charge error.
+	 *
+	 * @param string $purchase_id CHIP purchase ID.
+	 * @param string $reason      Failure message for the stored summary.
+	 * @return void
+	 */
+	public static function mark_failed( $purchase_id, $reason = '' ) {
+		$payment = self::get_payment_by_purchase( $purchase_id );
+
+		if ( ! $payment ) {
+			return;
+		}
+
+		self::apply(
+			array(
+				'id'               => (string) $purchase_id,
+				'status'           => 'error',
+				'transaction_data' => array(
+					'error' => array( 'message' => (string) $reason ),
+				),
+			),
+			$payment
+		);
 	}
 
 	/**
@@ -247,18 +345,30 @@ class FrmChipSettlement {
 	 *
 	 * @param array    $purchase Decoded CHIP purchase.
 	 * @param stdClass $payment  Formidable payment row.
-	 * @return void
+	 * @return string activated|active|skipped.
 	 */
 	private static function settle_subscription( $purchase, $payment ) {
 		if ( empty( $payment->sub_id ) ) {
-			return;
+			return 'skipped';
 		}
 
 		$subscriptions = new FrmTransLiteSubscription();
 		$subscription  = $subscriptions->get_one( $payment->sub_id );
 
-		if ( ! $subscription || 'active' === $subscription->status ) {
-			return;
+		if (
+			! $subscription ||
+			FrmChipHooksController::GATEWAY !== (string) $subscription->paysys
+		) {
+			return 'skipped';
+		}
+
+		if ( 'active' === (string) $subscription->status ) {
+			return 'active';
+		}
+
+		// A cancelled subscription must not be revived by a late settlement.
+		if ( in_array( (string) $subscription->status, array( 'future_cancel', 'canceled' ), true ) ) {
+			return 'skipped';
 		}
 
 		$updates = array( 'status' => 'active' );
@@ -269,6 +379,8 @@ class FrmChipSettlement {
 		}
 
 		$subscriptions->update( $subscription->id, $updates );
+
+		return 'activated';
 	}
 
 	/**
