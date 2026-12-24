@@ -2,8 +2,8 @@
 Contributors: chipasia, wanzulnet
 Tags: chip, formidable forms, payment, fpx, payment gateway
 Requires at least: 6.3
-Tested up to: 7.1
-Stable tag: 1.0.8
+Tested up to: 7.2
+Stable tag: 1.0.9
 Requires PHP: 7.4
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
@@ -56,7 +56,7 @@ Integrate your Formidable Forms with CHIP as documented in our [API Documentatio
 
 = Minimum Requirements =
 
-* WordPress 6.3 or greater (tested up to 7.1)
+* WordPress 6.3 or greater (tested up to 7.2)
 * Formidable Forms plugin 6.35 or greater (tested up to 7.0), free or Pro
 * PHP 7.4 or greater, the minimum WordPress itself requires (PHP 8.3 or greater recommended)
 * MySQL 5.5.5 or greater, the minimum WordPress itself requires (MariaDB 10.11 or greater, or MySQL 8.0 or greater, recommended)
@@ -161,11 +161,19 @@ This plugin communicates with the following CHIP API endpoints:
 
 == Changelog ==
 
-= 1.0.8 2026-09-25 =
-* Fixed - "Renew now" could end a perfectly healthy subscription. The button charges the next period early, and if that charge was declined it was handled as though a scheduled payment had failed: the subscription was marked failed, the payer was emailed about money that was not yet owed, and repeated attempts could leave the subscription expired. Nothing about the schedule or the status now changes when an early charge does not go through, and the reason is shown on the screen instead.
-* Fixed - A card update could restart a subscription the customer had cancelled. The link emailed to a payer is signed but it does not expire and can be used more than once, so an old one still worked later; completing it stored the new card and set the subscription back to active, undoing the cancellation, and the next renewal then charged the card the customer had cancelled to get away from. A cancelled subscription is now refused before any payment page opens.
-* Fixed - The CHIP Subscriptions screen offered Retry and Renew buttons to users whose press would always be refused, because the screen and the actions behind it asked for different permissions. The buttons now appear only for users who can use them, and a user who may only read the screen still gets the full list without controls they cannot use.
-* Changed - Releases now publish a downloadable plugin archive. The plugin is installed by upload rather than from the WordPress plugin directory, so a released version previously left you nothing to install.
+= 1.0.9 2026-12-24 =
+* Fixed - A renewal charge left pending by CHIP could be charged again on the next cron run. The pending charge is now recorded before the request and reconciled with CHIP before another charge is started, so a saved card is not billed twice for one period.
+* Fixed - A paid renewal moved the next billing date forward twice, and repeating a callback moved it again. The schedule now advances exactly once when the paid payment is settled.
+* Fixed - A payment that settled after a subscription was cancelled could put the subscription back to active. A cancelled or future-cancel subscription is no longer revived by a late settlement.
+* Fixed - The first payment of a recurring subscription advanced the next billing date by an extra period. Activation and renewal advancement are now separate, so only an existing active subscription moves forward.
+* Fixed - A renewal charge that timed out was treated as if it had not been sent and retried, which could charge the saved card twice. The purchase is now checked with CHIP before another attempt.
+* Fixed - The return URL accepted any entry id and re-ran the form's confirmation and email actions on every visit, and showed payment outcomes to anyone enumerating entry ids. Returns now require the per-payment token and confirmation actions run once per payment.
+* Fixed - Return and callback endpoints had no rate limit and could be used to force repeated CHIP API requests. Public verification requests are now rate limited.
+* Fixed - A replayed return could create a second CHIP purchase for an entry that was already paid. The payment action now refuses to create a new purchase for a completed payment.
+* Fixed - A card update completing at the same time as a cancellation could revive the subscription. The status is checked and updated conditionally, so a cancellation cannot be overwritten.
+* Fixed - Refund, retry and cancel AJAX handlers checked whether a payment or subscription existed before checking the nonce and capability, which let a lower-privileged user learn which records existed. Permissions are now checked first.
+* Fixed - A payment-method whitelist that named only a method group could be dropped when no member of that group was available for the amount, offering every method on the brand instead. The configured restriction is now kept.
+* Changed - Tested up to WordPress 7.2.
 
 [See changelog for all versions](https://github.com/CHIPAsia/chip-for-formidable-forms/releases).
 
