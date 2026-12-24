@@ -768,12 +768,18 @@ class FrmChipRenewals {
 		$result     = FrmChipSettlement::verify_and_settle( $pending_id );
 
 		if ( is_wp_error( $result ) ) {
-			if ( 'chip_purchase_not_found' === $result->get_error_code() ) {
+			$code = $result->get_error_code();
+
+			if ( 'chip_purchase_not_found' === $code ) {
 				self::clear_pending_payment_for( $subscription, $pending_id );
 			}
 
+			$message = 'chip_payment_not_found' === $code
+				? 'Renewal pending charge has no local payment row; manual review needed'
+				: 'Renewal pending charge could not be verified';
+
 			FrmChipHelper::log(
-				'Renewal pending charge could not be verified',
+				$message,
 				array(
 					'sub'      => $subscription->id,
 					'purchase' => $pending_id,
@@ -802,8 +808,12 @@ class FrmChipRenewals {
 			);
 		}
 
+		$message = in_array( $status, array( 'created', 'sent', 'viewed' ), true )
+			? 'Renewal purchase left before charge; manual review needed'
+			: 'Renewal pending charge still unresolved';
+
 		FrmChipHelper::log(
-			'Renewal pending charge still unresolved',
+			$message,
 			array(
 				'sub'      => $subscription->id,
 				'purchase' => $pending_id,
@@ -1705,7 +1715,7 @@ class FrmChipRenewals {
 			);
 		}
 
-		$meta = self::get_meta( $subscription );
+		$meta = self::get_meta( $current );
 
 		unset( $meta['chip_card_update_purchase'] );
 		unset( $meta['chip_renewal_reason'] );
@@ -1733,7 +1743,7 @@ class FrmChipRenewals {
 			array( '%d', '%s' )
 		);
 
-		if ( false === $updated || 0 === $updated ) {
+		if ( false === $updated ) {
 			return new WP_Error(
 				'chip_card_update_status_changed',
 				__(
@@ -1741,6 +1751,28 @@ class FrmChipRenewals {
 					'chip-for-formidable-forms'
 				)
 			);
+		}
+
+		if ( 0 === $updated ) {
+			// MySQL reports 0 rows when the row matched but already held these
+			// exact values (for example a repeated card-update return). Confirm
+			// the row really is active with the new token before treating it as
+			// a no-op success.
+			$recheck = $subscriptions->get_one( (int) $current->id );
+
+			if (
+				! $recheck ||
+				'active' !== (string) $recheck->status ||
+				(string) $recheck->sub_id !== (string) $purchase_id
+			) {
+				return new WP_Error(
+					'chip_card_update_status_changed',
+					__(
+						'This subscription changed while the card was being saved. Please try the link again.',
+						'chip-for-formidable-forms'
+					)
+				);
+			}
 		}
 
 		$subscription->meta_value = maybe_serialize( $meta );

@@ -849,14 +849,13 @@ class FrmChipSubscriptionsController {
 	 * @return void
 	 */
 	public static function maybe_handle_cancel() {
+		check_ajax_referer( 'frm_trans_ajax', 'nonce' );
+
 		$sub_id = isset( $_GET['sub'] ) ? absint( $_GET['sub'] ) : 0;
 
 		if ( ! $sub_id ) {
 			return;
 		}
-
-		check_ajax_referer( 'frm_trans_ajax', 'nonce' );
-		FrmAppHelper::permission_check( 'frm_edit_entries' );
 
 		$subscriptions = new FrmTransLiteSubscription();
 		$subscription  = $subscriptions->get_one( $sub_id );
@@ -864,6 +863,11 @@ class FrmChipSubscriptionsController {
 		if ( ! $subscription || FrmChipHooksController::GATEWAY !== $subscription->paysys ) {
 			return;
 		}
+
+		// A customer may cancel their own subscription through core without
+		// frm_edit_entries. Only CHIP cancellations need this capability; every
+		// other gateway must fall through to Formidable's own handler.
+		FrmAppHelper::permission_check( 'frm_edit_entries' );
 
 		$api = FrmChipAppController::api();
 

@@ -542,6 +542,32 @@ class FrmChipSettlement {
 	}
 
 	/**
+	 * Take the per-payment lock for a caller outside settlement.
+	 *
+	 * Used by the return handler to make the once-only confirmation actions
+	 * atomic with the flag that records them.
+	 *
+	 * @param string $purchase_id CHIP purchase ID.
+	 * @return string Lock name, or empty string when the lock was busy.
+	 */
+	public static function acquire_payment_lock( $purchase_id ) {
+		$lock = self::lock_name( $purchase_id );
+
+		return self::acquire_lock( $lock ) ? $lock : '';
+	}
+
+	/**
+	 * Release a lock taken with acquire_payment_lock().
+	 *
+	 * @param string $lock Lock name.
+	 * @param bool   $held Whether this request took the lock.
+	 * @return void
+	 */
+	public static function release_payment_lock( $lock, $held ) {
+		self::release_lock( (string) $lock, (bool) $held );
+	}
+
+	/**
 	 * Release the MySQL advisory lock for a payment.
 	 *
 	 * @param string $lock    Lock name.

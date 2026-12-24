@@ -521,14 +521,26 @@ class FrmChipHelper {
 			return true;
 		}
 
-		$key   = 'frm_chip_rl_' . md5( (string) $action . '|' . $ip );
-		$count = (int) get_transient( $key );
+		$key    = 'frm_chip_rl_' . md5( (string) $action . '|' . $ip );
+		$now    = time();
+		$bucket = get_transient( $key );
 
-		if ( $count >= (int) $limit ) {
+		if ( ! is_array( $bucket ) || empty( $bucket['reset'] ) || (int) $bucket['reset'] <= $now ) {
+			$bucket = array(
+				'count' => 0,
+				'reset' => $now + max( 1, (int) $window ),
+			);
+		}
+
+		if ( (int) $bucket['count'] >= (int) $limit ) {
 			return false;
 		}
 
-		set_transient( $key, $count + 1, max( 1, (int) $window ) );
+		$bucket['count'] = (int) $bucket['count'] + 1;
+
+		// Keep the original window end so a steady stream of requests cannot
+		// slide the window forward and throttle a shared-NAT client forever.
+		set_transient( $key, $bucket, max( 1, (int) $bucket['reset'] - $now ) );
 
 		return true;
 	}

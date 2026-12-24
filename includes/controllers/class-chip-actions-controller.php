@@ -27,6 +27,23 @@ class FrmChipActionsController {
 	private static $pending = array();
 
 	/**
+	 * Whether confirmation actions are being replayed from a verified return.
+	 *
+	 * @var bool
+	 */
+	private static $in_return_replay = false;
+
+	/**
+	 * Mark that the return handler is running the form's confirmation actions.
+	 *
+	 * @param bool $active Whether replay actions are running.
+	 * @return void
+	 */
+	public static function set_return_replay( $active ) {
+		self::$in_return_replay = (bool) $active;
+	}
+
+	/**
 	 * Register defaults for the shared payment action settings.
 	 *
 	 * @param array $defaults Action defaults.
@@ -126,8 +143,10 @@ class FrmChipActionsController {
 		FrmChipHelper::store_referer( $entry->id );
 
 		// A return replay may re-run the form's payment action. Do not create a
-		// second CHIP purchase for an entry whose payment already completed.
-		if ( self::entry_has_completed_payment( (int) $entry->id, (int) $action->ID ) ) {
+		// second CHIP purchase for an entry whose payment already completed when
+		// the action is being replayed by the return handler; a form that
+		// intentionally triggers a fresh payment on entry update is not blocked.
+		if ( self::$in_return_replay && self::entry_has_completed_payment( (int) $entry->id, (int) $action->ID ) ) {
 			FrmChipHelper::log( 'Payment action skipped: entry already paid', array( 'entry' => $entry->id ) );
 
 			$response['success']      = true;
