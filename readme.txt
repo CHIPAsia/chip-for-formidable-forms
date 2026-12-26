@@ -166,16 +166,6 @@ This plugin communicates with the following CHIP API endpoints:
 * Changed - Release and plugin-check workflows now pin actions to full commit SHAs and use least-privilege permissions.
 * Changed - Tested up to Formidable Forms 7.3 (free and Pro); no breaking API changes for the CHIP gateway.
 
-= 1.0.10 2026-12-24 =
-* Fixed - A non-CHIP subscription (for example Stripe, Square or PayPal) could be blocked from customer cancellation by the CHIP capability check. Non-CHIP cancellations now fall through to Formidable's own handler.
-* Fixed - A legacy return URL without a token no longer shows the form again after the payment completed; it shows the success message without replaying confirmation or email actions.
-* Fixed - A card update could overwrite renewal state saved during the CHIP lookups; it now builds the update from the fresh subscription row.
-* Fixed - A paid purchase held pending for an amount mismatch could still show success and run confirmation actions. The return now follows the settled payment status and shows the pending message.
-* Fixed - A repeated card update is no longer reported as failed when the database finds no changed values.
-* Changed - Renewal pending-charge logs now distinguish a missing payment row and a purchase left before charge for merchant review.
-* Changed - Public rate limits now use a fixed window.
-* Changed - Return confirmation actions are atomic under the per-payment lock, and the completed-payment guard applies only to return replay.
-
 [See changelog for all versions](https://github.com/CHIPAsia/chip-for-formidable-forms/releases).
 
 == Links ==
