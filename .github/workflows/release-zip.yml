@@ -11,27 +11,32 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-and-release:
     name: Build and Upload Release Zip
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Resolve the tag being released
         id: release
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
-          TAG="${{ github.event.release.tag_name || inputs.tag }}"
+          TAG="$RELEASE_TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Releasing $TAG"
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # Build the tagged commit, not the tip of the default branch, so the
           # archive can never contain work that the tag does not include.
           ref: ${{ steps.release.outputs.tag }}
+          persist-credentials: false
 
       - name: Prepare plugin folder
         run: |
@@ -58,6 +63,8 @@ jobs:
           echo "Created chip-for-formidable-forms.zip (root folder: chip-for-formidable-forms/)"
 
       - name: Verify the archive matches the tag
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           if unzip -l chip-for-formidable-forms.zip | grep -qE '(^|/)(scripts|\.github|vendor|\.wordpress-org)/'; then
             echo "A build-time directory reached the release archive:"
@@ -67,7 +74,7 @@ jobs:
 
           # The archive must carry the version its tag claims, or a merchant
           # downloads a file that disagrees with the release page.
-          WANT="${{ steps.release.outputs.tag }}"
+          WANT="$RELEASE_TAG"
           WANT="${WANT#v}"
           GOT=$(unzip -p chip-for-formidable-forms.zip chip-for-formidable-forms/chip-for-formidable-forms.php \
                 | grep -m1 '^ \* Version:' | sed 's/.*Version: *//' | tr -d '\r')
@@ -79,7 +86,8 @@ jobs:
           echo "Archive is clean and reports version $GOT"
 
       - name: Upload release asset
-        run: |
-          gh release upload "${{ steps.release.outputs.tag }}" chip-for-formidable-forms.zip --clobber
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          gh release upload "$RELEASE_TAG" chip-for-formidable-forms.zip --clobber
