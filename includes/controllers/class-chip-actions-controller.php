@@ -481,7 +481,7 @@ class FrmChipActionsController {
 			$params['client']['street_address'] = FrmChipHelper::truncate( $address, 128 );
 		}
 
-		$whitelist = self::resolve_whitelist( $settings, $amount, $is_recurring, $action );
+		$whitelist = self::resolve_whitelist( $settings, $amount, $action );
 
 		if ( $whitelist ) {
 			$params['payment_method_whitelist'] = $whitelist;
@@ -538,13 +538,12 @@ class FrmChipActionsController {
 	/**
 	 * Resolve the configured whitelist against the merchant's available methods.
 	 *
-	 * @param FrmChipSettings $settings     Plugin settings.
-	 * @param int             $amount       Amount in minor units.
-	 * @param bool            $is_recurring Whether this is a recurring payment.
-	 * @param object|null     $action       Payment action, for a per-form override.
+	 * @param FrmChipSettings $settings Plugin settings.
+	 * @param int             $amount   Amount in minor units.
+	 * @param object|null     $action   Payment action, for a per-form override.
 	 * @return array
 	 */
-	private static function resolve_whitelist( $settings, $amount, $is_recurring, $action = null ) {
+	private static function resolve_whitelist( $settings, $amount, $action = null ) {
 		$configured = $settings->get_whitelist( $action );
 
 		if ( ! $configured ) {
@@ -557,14 +556,7 @@ class FrmChipActionsController {
 			return $configured;
 		}
 
-		$resolved = FrmChipPaymentMethods::resolve( $configured, $api, FrmChipHelper::CURRENCY, $amount );
-
-		if ( $is_recurring ) {
-			// Recurring requires a card regardless of what else is enabled.
-			return array_values( array_intersect( $resolved, FrmChipPaymentMethods::CARD_GROUP ) );
-		}
-
-		return $resolved;
+		return FrmChipPaymentMethods::resolve( $configured, $api, FrmChipHelper::CURRENCY, $amount );
 	}
 
 	/**
