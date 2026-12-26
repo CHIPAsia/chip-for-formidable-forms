@@ -1,5 +1,10 @@
 == Changelog ==
 
+= 1.0.11 2026-12-26 =
+* Fixed - A recurring checkout now rejects a configured payment-method whitelist that contains no card method instead of silently falling back to all card networks.
+* Changed - Release and plugin-check workflows now pin actions to full commit SHAs and use least-privilege permissions.
+* Changed - Tested up to Formidable Forms 7.3 (free and Pro); no breaking API changes for the CHIP gateway.
+
 = 1.0.10 2026-12-24 =
 * Fixed - A non-CHIP subscription (for example Stripe, Square or PayPal) could be blocked from customer cancellation by the CHIP capability check. Non-CHIP cancellations now fall through to Formidable's own handler.
 * Fixed - A legacy return URL without a token no longer shows the form again after the payment completed; it shows the success message without replaying confirmation or email actions.

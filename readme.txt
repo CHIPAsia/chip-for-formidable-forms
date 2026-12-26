@@ -3,7 +3,7 @@ Contributors: chipasia, wanzulnet
 Tags: chip, formidable forms, payment, fpx, payment gateway
 Requires at least: 6.3
 Tested up to: 7.2
-Stable tag: 1.0.10
+Stable tag: 1.0.11
 Requires PHP: 7.4
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
@@ -17,7 +17,7 @@ CHIP - Digital Finance Platform. Securely accept one-time and subscription payme
 = Why Choose CHIP for Formidable Forms? =
 
 * **Native Formidable Forms integration** - Add CHIP as a payment gateway on the Collect a Payment action; no custom code required
-* **Works with free and Pro** - Formidable Forms 6.35 and newer (tested up to 7.0) includes the payments layer this plugin builds on
+* **Works with free and Pro** - Formidable Forms 6.35 and newer (tested up to 7.3) includes the payments layer this plugin builds on
 * **Global and form-specific settings** - Set your Brand ID, Secret Key and payment methods globally, or override the methods per form
 * **Multiple payment methods** - Accept FPX, FPX B2B1, Credit/Debit Cards, DuitNow QR, e-wallets, ShopeePay, and more via CHIP's hosted checkout
 * **One-time and recurring payments** - Charge a saved card on a schedule, with cancellation that stops future charges
@@ -57,7 +57,7 @@ Integrate your Formidable Forms with CHIP as documented in our [API Documentatio
 = Minimum Requirements =
 
 * WordPress 6.3 or greater (tested up to 7.2)
-* Formidable Forms plugin 6.35 or greater (tested up to 7.0), free or Pro
+* Formidable Forms plugin 6.35 or greater (tested up to 7.3), free or Pro
 * PHP 7.4 or greater, the minimum WordPress itself requires (PHP 8.3 or greater recommended)
 * MySQL 5.5.5 or greater, the minimum WordPress itself requires (MariaDB 10.11 or greater, or MySQL 8.0 or greater, recommended)
 * A CHIP account with a Brand ID and Secret Key
@@ -96,7 +96,7 @@ Log in to your CHIP dashboard, open your account settings, and create a Secret K
 
 = Does this work with the free version of Formidable Forms? =
 
-Yes. Formidable Forms 6.35 and newer (tested up to 7.0) includes the payments layer this plugin builds on, in both the free and Pro versions.
+Yes. Formidable Forms 6.35 and newer (tested up to 7.3) includes the payments layer this plugin builds on, in both the free and Pro versions.
 
 = Do I need a CHIP account? =
 
@@ -160,6 +160,11 @@ This plugin communicates with the following CHIP API endpoints:
 6. Subscriptions screen - See each subscription's renewal state, how many charge attempts remain, and retry a payment. Recurring payments are charged from your site, with automatic retries on days 3, 5 and 7 after a failed charge.
 
 == Changelog ==
+
+= 1.0.11 2026-12-26 =
+* Fixed - A recurring checkout now rejects a configured payment-method whitelist that contains no card method instead of silently falling back to all card networks.
+* Changed - Release and plugin-check workflows now pin actions to full commit SHAs and use least-privilege permissions.
+* Changed - Tested up to Formidable Forms 7.3 (free and Pro); no breaking API changes for the CHIP gateway.
 
 = 1.0.10 2026-12-24 =
 * Fixed - A non-CHIP subscription (for example Stripe, Square or PayPal) could be blocked from customer cancellation by the CHIP capability check. Non-CHIP cancellations now fall through to Formidable's own handler.
